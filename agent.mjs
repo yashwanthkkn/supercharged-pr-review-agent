@@ -3,7 +3,12 @@ import { callLLM }               from './utils/bedrock.mjs';
 import { TOOLS, executeTool }    from './utils/tools.mjs';
 import { buildHtml, saveReport } from './utils/report.mjs';
 
-const SYSTEM_PROMPT = `You are a PR review agent with two tools: fetch_pr_data and review_pr.`;
+const SYSTEM_PROMPT = `You are a PR review agent with three tools: fetch_pr_data, review_pr, and post_github_comment.
+
+When to use what tool
+1. fetch_pr_data — if you need to get the PR diff and metadata
+2. review_pr — if you need analyse the diff and get structured comments
+3. post_github_comment — if you need to post comments to the PR. Only post CRITICAL, WARNING, and SUGGESTION (pass owner, repo, prNumber from tool 1 and the filtered comments from tool 2)`;
 
 // ─── Get PR URL from CLI ───────────────────────────────────────────────────
 
