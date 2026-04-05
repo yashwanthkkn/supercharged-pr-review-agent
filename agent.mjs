@@ -1,7 +1,9 @@
 import 'dotenv/config';
-import { parsePrUrl, fetchPrData } from './utils/github.mjs';
-import { reviewPr }                from './utils/review.mjs';
-import { buildHtml, saveReport }   from './utils/report.mjs';
+import { callLLM }               from './utils/bedrock.mjs';
+import { TOOLS, executeTool }    from './utils/tools.mjs';
+import { buildHtml, saveReport } from './utils/report.mjs';
+
+const SYSTEM_PROMPT = `You are a PR review agent with two tools: fetch_pr_data and review_pr.`;
 
 // ─── Get PR URL from CLI ───────────────────────────────────────────────────
 
@@ -11,23 +13,46 @@ if (!url) {
   process.exit(1);
 }
 
-// ─── Step 1: Parse the URL ─────────────────────────────────────────────────
+console.log(`\nStarting PR review agent for: ${url}\n`);
 
-const { owner, repo, prNumber } = parsePrUrl(url);
+// ─── Agentic loop ──────────────────────────────────────────────────────────
 
-// ─── Step 2: Fetch PR data from GitHub ────────────────────────────────────
+const messages = [{ role: 'user', content: `Please review this PR: ${url}` }];
+const toolOutputs = {};
 
-const prData = await fetchPrData(owner, repo, prNumber);
-console.log(`\nReviewing PR #${prNumber}: ${prData.title}`);
+while (true) {
+  const response = await callLLM({ system: SYSTEM_PROMPT, messages, tools: TOOLS });
+  messages.push({ role: 'assistant', content: response.content });
 
-// ─── Step 3: Get Claude's review via AWS Bedrock ──────────────────────────
+  if (response.stop_reason !== 'tool_use') break;
 
-const comments = await reviewPr(prData);
+  // Execute tool calls and feed results back into conversation
+  const toolResults = [];
+  for (const block of response.content) {
+    if (block.type !== 'tool_use') continue;
 
-// ─── Step 4: Build HTML report and save to /reviews ───────────────────────
+    console.log(`  ⚙  ${block.name}...`);
+    const result = await executeTool(block.name, block.input);
+    toolOutputs[block.name] = result;
+
+    toolResults.push({
+      type: 'tool_result',
+      tool_use_id: block.id,
+      content: JSON.stringify(result),
+    });
+  }
+
+  messages.push({ role: 'user', content: toolResults });
+}
+
+// ─── Build and save the HTML report ───────────────────────────────────────
+
+const prData = toolOutputs['fetch_pr_data'];
+
+const comments = toolOutputs['review_pr'];
 
 const html = buildHtml({ ...prData, comments });
-const filename = await saveReport(prNumber, prData.title, html);
+const filename = await saveReport(prData.prNumber, prData.title, html);
 
 // ─── Print summary ─────────────────────────────────────────────────────────
 

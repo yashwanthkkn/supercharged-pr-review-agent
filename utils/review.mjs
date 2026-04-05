@@ -15,15 +15,8 @@ Rules:
 // Builds the prompt, calls the LLM, parses and returns the comments array.
 export async function reviewPr({ title, body, diff }) {
   const prompt = `PR Title: ${title}\nDescription: ${body}\n\nDiff:\n${diff}`;
-
-  const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-  let i = 0;
-  const spinner = setInterval(() => process.stderr.write(`\r${frames[i++ % frames.length]} Analyzing with Claude...`), 80);
-
-  const raw = await callLLM({ system: SYSTEM_PROMPT, prompt });
-
-  clearInterval(spinner);
-  process.stderr.write('\r' + ' '.repeat(40) + '\r');
+  const response = await callLLM({ system: SYSTEM_PROMPT, messages: [{ role: 'user', content: prompt }] });
+  const raw = response.content.find(b => b.type === 'text')?.text ?? '';
 
   const jsonText = raw.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
   try {

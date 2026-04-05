@@ -26,6 +26,5 @@ export async function fetchPrData(owner, repo, prNumber) {
   if (diff.length > 50_000) {
     diff = diff.slice(0, 50_000) + '\n\n[Diff truncated to fit context window]';
   }
-
   return { title: meta.title, body: meta.body || '(no description)', diff, prNumber };
 }
