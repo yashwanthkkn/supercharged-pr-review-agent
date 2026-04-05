@@ -1,0 +1,15 @@
+{
+  "name": "pr-review-agent",
+  "version": "1.0.0",
+  "description": "CLI tool to review GitHub PRs using Claude AI via AWS Bedrock",
+  "type": "module",
+  "main": "agent.mjs",
+  "scripts": {
+    "start": "node agent.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.600.0",
+    "dotenv": "^16.4.5",
+    "node-fetch": "^3.3.2"
+  }
+}
