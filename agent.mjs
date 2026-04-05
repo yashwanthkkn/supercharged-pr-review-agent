@@ -1,96 +1,9 @@
 import 'dotenv/config';
-import {
-  BedrockRuntimeClient,
-  InvokeModelWithResponseStreamCommand,
-} from '@aws-sdk/client-bedrock-runtime';
-import fetch from 'node-fetch';
+import { parsePrUrl, fetchPrData } from './utils/github.mjs';
+import { reviewPr }                from './utils/review.mjs';
+import { buildHtml, saveReport }   from './utils/report.mjs';
 
-const MODEL_ID = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
-
-// ─── 1. Parse the GitHub PR URL ────────────────────────────────────────────
-
-function parsePrUrl(url) {
-  const match = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
-  if (!match) throw new Error('Invalid GitHub PR URL');
-  return { owner: match[1], repo: match[2], prNumber: match[3] };
-}
-
-// ─── 2. Fetch PR data from GitHub API ─────────────────────────────────────
-
-async function fetchPrData(owner, repo, prNumber) {
-  const apiUrl = `https://api.github.com/repos/${owner}/${repo}/pulls/${prNumber}`;
-  const headers = { 'User-Agent': 'pr-review-agent' };
-  if (process.env.GITHUB_TOKEN) {
-    headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
-  }
-
-  const [metaRes, diffRes] = await Promise.all([
-    fetch(apiUrl, { headers }),
-    fetch(apiUrl, { headers: { ...headers, Accept: 'application/vnd.github.v3.diff' } }),
-  ]);
-
-  if (!metaRes.ok) throw new Error(`GitHub API error: ${metaRes.status} ${metaRes.statusText}`);
-
-  const meta = await metaRes.json();
-  let diff = await diffRes.text();
-
-  if (diff.length > 50_000) {
-    diff = diff.slice(0, 50_000) + '\n\n[Diff truncated to fit context window]';
-  }
-
-  return { title: meta.title, body: meta.body || '(no description)', diff };
-}
-
-// ─── 3. Send to Claude via Bedrock and stream the response ─────────────────
-
-async function reviewWithClaude({ title, body, diff }) {
-  const client = new BedrockRuntimeClient({ region: process.env.AWS_REGION || 'us-east-1' });
-
-  const response = await client.send(
-    new InvokeModelWithResponseStreamCommand({
-      modelId: MODEL_ID,
-      contentType: 'application/json',
-      accept: 'application/json',
-      body: JSON.stringify({
-        anthropic_version: 'bedrock-2023-05-31',
-        max_tokens: 1024,
-        system: 'You are an expert code reviewer. Provide clear, actionable feedback. Be specific, reference line changes, and prioritize issues by severity.',
-        messages: [{
-          role: 'user',
-          content: `Please review this pull request:
-
-Title: ${title}
-Description: ${body}
-
-Diff:
-${diff}
-
-Provide a structured review with these sections:
-
-🔴 CRITICAL - bugs, security issues, data loss risks (must fix)
-🟡 WARNING - missing error handling, edge cases, bad practices (should fix)
-🔵 SUGGESTION - readability, naming, minor improvements (nice to have)
-✅ LOOKS GOOD - things done well (always include at least one)
-
-For each issue, mention the specific file and what the fix should be.
-Keep the tone direct but constructive — like a senior dev who wants the PR to succeed.`,
-        }],
-      }),
-    })
-  );
-
-  const decoder = new TextDecoder();
-  for await (const event of response.body) {
-    if (!event.chunk?.bytes) continue;
-    const chunk = JSON.parse(decoder.decode(event.chunk.bytes));
-    if (chunk.type === 'content_block_delta' && chunk.delta?.text) {
-      process.stdout.write(chunk.delta.text);
-    }
-  }
-  process.stdout.write('\n');
-}
-
-// ─── Main ──────────────────────────────────────────────────────────────────
+// ─── Get PR URL from CLI ───────────────────────────────────────────────────
 
 const url = process.argv[2];
 if (!url) {
@@ -98,11 +11,33 @@ if (!url) {
   process.exit(1);
 }
 
+// ─── Step 1: Parse the URL ─────────────────────────────────────────────────
+
 const { owner, repo, prNumber } = parsePrUrl(url);
+
+// ─── Step 2: Fetch PR data from GitHub ────────────────────────────────────
+
 const prData = await fetchPrData(owner, repo, prNumber);
+console.log(`\nReviewing PR #${prNumber}: ${prData.title}`);
 
+// ─── Step 3: Get Claude's review via AWS Bedrock ──────────────────────────
+
+const comments = await reviewPr(prData);
+
+// ─── Step 4: Build HTML report and save to /reviews ───────────────────────
+
+const html = buildHtml({ ...prData, comments });
+const filename = await saveReport(prNumber, prData.title, html);
+
+// ─── Print summary ─────────────────────────────────────────────────────────
+
+const counts = { CRITICAL: 0, WARNING: 0, SUGGESTION: 0, LOOKS_GOOD: 0 };
+for (const c of comments) counts[c.severity] = (counts[c.severity] ?? 0) + 1;
+
+console.log('\n' + '─'.repeat(50));
+console.log(`  🔴 Critical:   ${counts.CRITICAL}`);
+console.log(`  🟡 Warning:    ${counts.WARNING}`);
+console.log(`  🔵 Suggestion: ${counts.SUGGESTION}`);
+console.log(`  ✅ Looks good: ${counts.LOOKS_GOOD}`);
 console.log('─'.repeat(50));
-console.log(`Reviewing PR #${prNumber}: ${prData.title}`);
-console.log('─'.repeat(50) + '\n');
-
-await reviewWithClaude(prData);
+console.log(`\n  Report saved → reviews/${filename}\n`);

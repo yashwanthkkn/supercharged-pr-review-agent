@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.600.0",
+    "diff2html": "^3.4.56",
     "dotenv": "^16.4.5",
     "node-fetch": "^3.3.2"
   }
